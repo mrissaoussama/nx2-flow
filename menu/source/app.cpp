@@ -407,11 +407,44 @@ static std::vector<std::string> mods_checked(const std::string& said) {
 }
 
 enum AdvancedRow { kAdvancedMemory, kAdvancedRoom, kAdvancedLearn };
-enum SourceRow { kSrcUsb, kSrcNet, kSrcFrom, kSrcUsbSpeed, kSrcPcSpeed, kSrcPcHost, kSrcDone };
+enum SourceRow { kSrcUsb, kSrcNet, kSrcFrom, kSrcUsbSpeed, kSrcPcSpeed, kSrcPcHost, kSrcPcCompare, kSrcPcAtOnce, kSrcPcWindow, kSrcPcPiece, kSrcPcStraight, kSrcDone };
 enum SettingRow { kSetFolder, kSetSource, kSetSources, kSetStart, kSetStart1, kSetLanguage, kSetWhole, kSetShelf, kSetCovers, kSetCases, kSetTheme, kSetDownload, kSetTransfer, kSetCap, kSetRescan, kSetDups, kSetFiles,
                   kSetRenderer, kSetFps, kSetEndless, kSetViews, kSetDump, kSetSounds, kSetMusic, kSetLabels, kSetProgress,
                   kSetOverlayKeys, kSetReturn, kSetLookEdit, kSetCoverForce, kSetCoverMatch, kSetCoverRegion, kSetCoverKind, kSetCoverQuality, kSetCoverBackgrounds, kSetSgdbKey,
                   kSetRowCount };
+/// menu.cfg's "pc_ahead", as the game loader takes it too: requests at once, KB a request, MB ahead, straight or not.
+std::string AheadValue(const Platform::PcAhead& a) {
+    return std::to_string(a.at_once) + "," + std::to_string(a.piece_kb) + "," + std::to_string(a.window_mb) + "," + (a.straight ? "1" : "0");
+}
+Platform::PcAhead AheadOf(const std::string& value) {
+    unsigned n = 0, kb = 0, mb = 0, straight = 0;
+    Platform::PcAhead a;
+    if (std::sscanf(value.c_str(), "%u,%u,%u,%u", &n, &kb, &mb, &straight) == 4) {
+        a.at_once = n == 2 || n == 4 || n == 8 ? n : 1;
+        a.piece_kb = kb == 1024 ? 1024 : 256;
+        a.window_mb = mb == 1 || mb == 2 || mb == 4 ? mb : 0;
+        a.straight = straight == 1;
+    }
+    return a;
+}
+/// What was measured, a line each ("  4: 33.3 MB/s" under its heading), as running text.
+std::string Flowing(const std::string& lines) {
+    std::string out;
+    bool heading = false;
+    for (std::size_t at = 0; at < lines.size();) {
+        const std::size_t end = std::min(lines.find('\n', at), lines.size());
+        const bool item = lines.compare(at, 2, "  ") == 0;
+        out += out.empty() ? "" : !item ? ". " : heading ? ": " : ", ";
+        out += lines.substr(item ? at + 2 : at, end - at - (item ? 2 : 0));
+        heading = !item;
+        at = end + 1;
+    }
+    return out;
+}
+std::string AheadText(const Platform::PcAhead& a) {
+    return std::to_string(a.at_once) + " x " + (a.piece_kb >= 1024 ? "1 MB" : "256 KB") +
+           (a.window_mb ? ", " + std::to_string(a.window_mb) + " MB ahead" : "") + (a.straight ? ", straight" : "");
+}
 constexpr int kSetSourceRow = 100; // (a row of USB drive and PC: kSetSourceRow + its SourceRow)
 constexpr int kSetViewRow = 1000;  // (a row of Views: kSetViewRow + its row in ViewsRows)
 // The settings' categories, and where each row is
@@ -796,6 +829,7 @@ void App::LoadSettings() {
     source_usb = Value(cfg, "source") == "usb";
     source_pc = Value(cfg, "source") == "pc";
     pc_host = Value(cfg, "pc_host");
+    pc_ahead = AheadOf(Value(cfg, "pc_ahead"));
     // (the sources turned on: one in use from before is on)
     sources_known = !Value(cfg, "usb").empty() || !Value(cfg, "network").empty();
     use_usb = Value(cfg, "usb") == "on" || source_usb;
@@ -849,6 +883,7 @@ void App::SaveSettings() {
     }
     cfg["source"] = source_pc ? "pc" : source_usb ? "usb" : "sd";
     cfg["pc_host"] = pc_host;
+    cfg["pc_ahead"] = AheadValue(pc_ahead);
     if (sources_known) {
         cfg["usb"] = use_usb ? "on" : "off";
         cfg["network"] = use_net ? "on" : "off";
@@ -1291,6 +1326,9 @@ struct UsbScanResult {
     std::string host;
     bool wifi{};
     unsigned bars{};
+    // (the ways of asking the PC compared: the fastest, what each gave, or why not)
+    Platform::PcAhead ahead;
+    std::string report, report_why;
 };
 // What a USB drive must read at, in MB/s in a row. Under kUsbTooSlow no game is worth starting (minutes of loading, sound
 // and video that stop, a game that gives up). A game of the first Switch is made for its game card and a microSD card (some
@@ -1346,6 +1384,8 @@ UsbScanResult g_usb_result; // (the thread's; the menu reads it once g_usb_done 
 // What the thread reads: a USB drive, or a PC at g_scan_host (empty: found by asking the network). Set before it starts.
 bool g_scan_pc = false;
 std::string g_scan_host;
+Platform::PcAhead g_scan_ahead;
+bool g_scan_compare = false;
 
 /// The games of a USB drive or a PC (open) under `roots` ("": its top) and a few folders down: folders with a romfs.bin
 /// into r.found (what the shelf shows of each copied to the card), NUP, NSP and XCI files into r.files. `step` is told each
@@ -1506,7 +1546,28 @@ void ScanUsbDrive() {
         if (pc) {
             // how fast the PC serves, read as a game reads: of the first game's image
             if (!g_usb_cancel && (!r.found.empty() || !r.files.empty())) {
-                r.speed.row = Platform::PcMeasure(!r.found.empty() ? r.found.front().dir + "/romfs.bin" : r.files.front().File().substr(4));
+                std::string image = !r.found.empty() ? r.found.front().dir + "/romfs.bin" : r.files.front().File().substr(4);
+                if (g_scan_compare) {
+                    // (the largest: one with enough in it to measure with)
+                    std::uint64_t most = r.found.empty() ? r.files.front().size : r.found.front().size;
+                    for (const UsbFound& f : r.found) {
+                        if (f.size > most) {
+                            most = f.size, image = f.dir + "/romfs.bin";
+                        }
+                    }
+                    for (const Game& f : r.files) {
+                        if (f.size > most) {
+                            most = f.size, image = f.File().substr(4);
+                        }
+                    }
+                    if (Platform::PcCompare(image, g_usb_cancel, r.ahead, r.report, r.report_why)) {
+                        g_scan_ahead = r.ahead;
+                    } else if (!g_usb_cancel) {
+                        std::string why;
+                        Platform::PcOpen(r.host, why); // (it may have been dropped)
+                    }
+                }
+                r.speed.row = Platform::PcMeasure(image, g_scan_ahead);
             }
             Platform::PcClose(); // (a start connects again for the game's code; HEN makes its own connection for the image)
         }
@@ -1532,11 +1593,16 @@ void App::StartUsbScan() {
     usb_scanning = true;
     g_scan_pc = source_pc;
     g_scan_host = pc_host;
+    g_scan_ahead = pc_ahead;
+    g_scan_compare = source_pc && pc_compare;
+    pc_compare = false;
     Nup::SetRemote([](const std::string& path, std::uint64_t& size) {
         return path[0] == 'n' ? Platform::PcReader(path.substr(4), size) : Platform::UsbReader(path.substr(4), size);
     });
     g_usb_thread = std::thread{ScanUsbDrive};
-    Notice(source_pc ? "Looking for the PC's games..." : "Reading the USB drive...");
+    Notice(g_scan_compare ? "Comparing the ways to ask the PC: about 20 seconds..."
+           : source_pc    ? "Looking for the PC's games..."
+                          : "Reading the USB drive...");
 }
 
 void App::StopUsbScan() {
@@ -1554,7 +1620,9 @@ void App::PollUsbScan() {
     }
     if (!g_usb_done) {
         if ((source_usb || source_pc) && notice_left < 1.0f) {
-            Notice(g_scan_pc ? "Looking for the PC's games..." : "Reading the USB drive..."); // (said for as long as it takes)
+            Notice(g_scan_compare ? "Comparing the ways to ask the PC: about 20 seconds..."
+                   : g_scan_pc    ? "Looking for the PC's games..."
+                                  : "Reading the USB drive..."); // (said for as long as it takes)
         }
         return;
     }
@@ -1581,6 +1649,21 @@ void App::PollUsbScan() {
         pc_wifi = g_usb_result.wifi;
         pc_bars = g_usb_result.bars;
         Rescan();
+        if (g_scan_compare) {
+            if (usb_why.empty() && g_usb_result.report_why.empty() && !g_usb_result.report.empty()) {
+                pc_ahead = g_usb_result.ahead;
+                settings_changed = true;
+                const std::string text = g_usb_result.report + "Chosen: " + AheadText(pc_ahead) + (pc_wifi ? " (over Wi-Fi)" : " (over the cable)");
+                if (std::FILE* f = std::fopen(OnCard("/nx2-flow/pc-speed.txt").c_str(), "wb")) {
+                    std::fputs((text + "\n").c_str(), f);
+                    std::fclose(f);
+                }
+                PutQuestion(Ask::Told, "The fastest way to ask the PC", Flowing(text) + ". Kept in /nx2-flow/pc-speed.txt.", "OK", "Back");
+                return;
+            }
+            Notice("Not compared: " + (!usb_why.empty() ? usb_why : g_usb_result.report_why.empty() ? std::string{"no games to read"} : g_usb_result.report_why), true);
+            return;
+        }
         if (!usb_why.empty()) {
             Notice("PC: " + usb_why, true);
         } else {
@@ -2694,7 +2777,7 @@ Request App::BuildLaunchRequest(const Game& game) const {
     Request request{Request::Kind::Launch, game.path, room, {}};
     const auto where = [&] { // (how the loader reaches the PC, or reads the drive)
         if (!game.net_host.empty()) {
-            request.args += " \"pc=" + game.net_host + "\"";
+            request.args += " \"pc=" + game.net_host + "\" \"pc_ahead=" + AheadValue(pc_ahead) + "\"";
         } else {
             unsigned urb = 0x1000, urbs = 4;
             Platform::UsbReadForm(urb, urbs);
@@ -7689,6 +7772,25 @@ std::vector<App::Row> App::SourcesRows() {
                          "time the games are listed. A types an address instead, like 192.168.0.67 (with :port after it when "
                          "the companion says another than 28380); typing auto leaves it to itself again.",
                          false});
+        const std::string loader = " For the game loader; a game started through LayeredFS is read by kaiHEN, in its own way.";
+        add(kSrcPcCompare, {"Find the fastest", source_pc && usb_scanning && g_scan_compare ? "Measuring..." : AheadText(pc_ahead),
+                            "Measures the four choices below one after another, in about 20 seconds, and sets the fastest. A "
+                            "starts it. What each gave is kept in /nx2-flow/pc-speed.txt." + loader,
+                            false});
+        add(kSrcPcAtOnce, {"Requests at once", std::to_string(pc_ahead.at_once),
+                           "How many pieces are asked of the PC before the first has come. With 1 the console waits for each "
+                           "before it asks for the next, as it always did." + loader,
+                           true});
+        add(kSrcPcWindow, {"Read ahead", pc_ahead.window_mb ? std::to_string(pc_ahead.window_mb) + " MB" : "Off",
+                           "When a game reads a file in a row, what comes next is fetched before it asks. It takes this much of "
+                           "the game's memory." + loader,
+                           true});
+        add(kSrcPcPiece, {"Piece size", pc_ahead.piece_kb >= 1024 ? "1 MB" : "256 KB",
+                          "How much one request asks for. Large pieces help large reads only." + loader, true});
+        add(kSrcPcStraight, {"Straight to memory", pc_ahead.straight ? "On" : "Off",
+                             "What the PC sends is received in the game's own memory, one copy less. Where the console doesn't "
+                             "allow it (sound and graphics memory) it is copied all the same." + loader,
+                             true});
     }
     return rows;
 }
@@ -7725,6 +7827,38 @@ void App::ChangeSources(int id, int dir, bool press) {
             }
         }
         return;
+    case kSrcPcCompare:
+        if (press) {
+            if (Source() != 2) {
+                Notice("Games from is not the PC: set it to the PC to measure it");
+            } else if (!usb_scanning) {
+                pc_compare = true;
+                StartUsbScan();
+            }
+        }
+        return;
+    case kSrcPcAtOnce:
+    case kSrcPcWindow:
+    case kSrcPcPiece:
+    case kSrcPcStraight: {
+        const auto step = [dir](unsigned now, std::vector<unsigned> of) {
+            const auto it = std::find(of.begin(), of.end(), now);
+            const int n = static_cast<int>(of.size()), at = it == of.end() ? 0 : static_cast<int>(it - of.begin());
+            return of[((at + dir) % n + n) % n];
+        };
+        if (id == kSrcPcAtOnce) {
+            pc_ahead.at_once = step(pc_ahead.at_once, {1, 2, 4, 8});
+        } else if (id == kSrcPcWindow) {
+            pc_ahead.window_mb = step(pc_ahead.window_mb, {0, 1, 2, 4});
+        } else if (id == kSrcPcPiece) {
+            pc_ahead.piece_kb = step(pc_ahead.piece_kb, {256, 1024});
+        } else {
+            pc_ahead.straight = !pc_ahead.straight;
+        }
+        settings_changed = true;
+        Sound::Effect("toggle");
+        return;
+    }
     case kSrcPcHost:
         if (press) {
             std::string typed;

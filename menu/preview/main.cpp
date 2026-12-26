@@ -224,8 +224,17 @@ bool PcCopy(const std::string& from, const std::string& to, std::string& why) {
     why = "not on a console";
     return g_pretend_pc && PretendCopy(from, to);
 }
-double PcMeasure(const std::string&) {
+double PcMeasure(const std::string&, const PcAhead&) {
     return g_pretend_pc ? (g_pretend_wifi ? 14.0 : 58.0) : 0;
+}
+bool PcCompare(const std::string&, const std::atomic<bool>&, PcAhead& best, std::string& report, std::string& why) {
+    why = g_pretend_pc ? "" : "not on a console";
+    best = {4, 256, 2, false};
+    report = "Large reads, by requests at once\n  1: 11.1 MB/s\n  2: 22.2 MB/s\n  4: 33.3 MB/s\n  8: 33.3 MB/s\n"
+             "Small reads in a row (64 KB), by read ahead\n  off: 11.1 MB/s\n  1 MB: 22.2 MB/s\n  2 MB: 33.3 MB/s\n  4 MB: 33.3 MB/s\n"
+             "Large reads, with those\n  256 KB a request: 33.3 MB/s\n  1 MB a request: 33.3 MB/s\n  256 KB, straight to memory: 33.3 MB/s\n"
+             "As it was, and with the fastest of each\n  as it was: 11.1 MB/s\n  now: 33.3 MB/s\n";
+    return g_pretend_pc;
 }
 bool PcWifi(unsigned& strength) {
     strength = 2;
@@ -1544,6 +1553,12 @@ int main(int argc, char** argv) {
         from.Shot("74-pc-speed");
         from.ToRow("PC address", 20);
         from.Shot("75-pc-address");
+        from.ToRow("Find the fastest", 20);
+        from.Press(Key('a'), 240);
+        from.Shot("75b-pc-compared");
+        from.Press(Key('a'), 20);
+        from.ToRow("Straight to memory", 20);
+        from.Shot("75c-pc-ahead");
         from.Press(Key('b'), 20);
         from.Press(Key('b'), 60);
         from.Press({}, 400);

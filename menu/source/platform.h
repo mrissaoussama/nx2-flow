@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -116,8 +117,17 @@ std::uint64_t PcImageSize(const std::string& path);
 /// What reads a file of the PC's, a piece at a time, while the connection is open.
 Nup::ReadFn PcReader(const std::string& path, std::uint64_t& size);
 bool PcCopy(const std::string& from, const std::string& to_card_path, std::string& why);
-/// MB/s of 8 MiB of an image read as a game reads it (requests of 256 KiB); 0 when it couldn't be read.
-double PcMeasure(const std::string& image);
+/// How the PC is asked (loader/runtime/net_ahead.h): requests on their way at a time, KB a request, MB read ahead of a game that
+/// reads in a row, and whether what comes is received straight in the game's memory. As it always was, unless it is changed.
+struct PcAhead {
+    unsigned at_once{1}, piece_kb{256}, window_mb{};
+    bool straight{};
+};
+/// MB/s of 8 MiB of an image read as a game reads it, asked for in the way that is chosen; 0 when it couldn't be read.
+double PcMeasure(const std::string& image, const PcAhead& ahead);
+/// The ways of asking tried one after another on an image (about 20 s, `cancel` ends it): the fastest in `best`, what each gave
+/// in `report`, a line each. False, with `why`.
+bool PcCompare(const std::string& image, const std::atomic<bool>& cancel, PcAhead& best, std::string& report, std::string& why);
 /// Whether the console is on the network by Wi-Fi (`strength`: its bars, 0 to 3) and not by a cable.
 bool PcWifi(unsigned& strength);
 /// Whether the HEN on the card reads a RomFS image from a PC (the network build of the nx2 fork of kaiHEN).

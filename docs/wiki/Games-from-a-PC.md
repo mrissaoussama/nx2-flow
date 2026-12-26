@@ -71,6 +71,9 @@ menu also asks this the first time a version with it starts), then press **Right
   `192.168.0.67`; typing `auto` leaves it to itself again.
 - **PC speed** says how fast the computer served the console, measured as a game reads, and whether it is over the cable
   or Wi-Fi. **A** on it measures again.
+- **Find the fastest** tries several ways of asking the PC and keeps the best (game loader only): more requests on their way at
+  once, reading ahead, larger pieces, one copy less. Each can also be set by hand, below it. As it comes, all are as they always
+  were. The game's log says every 256 MB how fast its reads went.
 - **SD card**, **USB drive** and **PC (network)** are never listed together: the shelf shows one of them.
 
 ![Settings: the PC's speed](images/pc-speed.png)

@@ -50,6 +50,11 @@ The first category: one row for each view, with its folders of games, its layout
 | USB drive speed | A | (USB drive on) What the drive was measured at when its games were listed, and what games that is enough for. **A** measures again. |
 | PC speed | A | (PC on) The same, for the PC. |
 | PC address | Found by itself, or typed | (PC on) The PC that serves games. Left to itself, the console asks the network which PC is serving. **A** types an address (`auto` leaves it to itself again). |
+| Find the fastest | A | (PC on) Measures the four choices below in about 20 seconds, sets the fastest, and writes what each gave to `/nx2-flow/pc-speed.txt`. |
+| Requests at once | 1, 2, 4, 8 | (PC on, game loader) How many pieces are asked of the PC before the first has come. 1 waits for each, as before. |
+| Read ahead | Off, 1, 2, 4 MB | (PC on, game loader) What comes next in a file read in a row is fetched before the game asks. It takes that much of the game's memory. |
+| Piece size | 256 KB, 1 MB | (PC on, game loader) How much one request asks for. |
+| Straight to memory | Off, On | (PC on, game loader) What comes is received in the game's own memory, one copy less, where the console allows it. |
 
 Both are **highly experimental** (from 0.7.0). The game loader reads them with any kaiHEN (0.8.0); LayeredFS needs the nx2
 fork's kaiHEN files on the card. See [Games from a USB drive](Games-from-a-USB-drive.md) and

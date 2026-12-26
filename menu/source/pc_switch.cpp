@@ -21,6 +21,7 @@
 #include <switch.h>
 
 #include "library.h"
+#include "net_ahead.h"
 #include "lfs/lfs_run.h"
 #include "platform.h"
 
@@ -326,22 +327,184 @@ bool PcCopy(const std::string& from, const std::string& to_card_path, std::strin
     return true;
 }
 
-double PcMeasure(const std::string& image) {
+namespace {
+/// The game loader's own way of reading, over this menu's connection.
+struct Asker {
+    NetAhead net{};
+    std::vector<unsigned char> bounce = std::vector<unsigned char>(NA_BLOCK), ring, to;
+    bool straight{};
+
+    explicit Asker(const PcAhead& a) {
+        net.send = [](void*, const void* bytes, std::size_t size) { return SendAll(bytes, size) ? 0 : -1; };
+        net.recv = [](void*, void* bytes, std::size_t size) { return static_cast<long>(recv(g_fd, bytes, size, 0)); };
+        net.bounce = bounce.data();
+        na_choose(&net, a.at_once, a.piece_kb << 10, a.window_mb << 20);
+        ring.resize(net.window);
+        net.ring = ring.empty() ? nullptr : ring.data();
+        na_reset(&net);
+        straight = a.straight;
+    }
+    bool Read(std::uint64_t file_size, std::uint64_t at, std::size_t size) {
+        if (to.size() < size) {
+            to.resize(size);
+        }
+        return g_fd >= 0 && na_read(&net, 0, file_size, at, to.data(), size, straight) == 0;
+    }
+    /// What was asked for ahead taken in: the connection is as it was, for whoever is next. Else it is dropped.
+    bool Done(bool right) {
+        if (right && na_drain(&net) == 0) {
+            return true;
+        }
+        Drop();
+        return false;
+    }
+};
+
+double Seconds(u64 since) {
+    return static_cast<double>(armTicksToNs(armGetSystemTick() - since)) / 1e9;
+}
+
+/// MB/s of reads of `step` bytes in a row, for `seconds`, round and round in the image's first `region` bytes; 0: it broke.
+double Rate(const PcAhead& a, std::uint64_t file_size, std::uint64_t region, std::size_t step, double seconds) {
+    Asker asker{a};
+    asker.to.resize(step);
+    std::uint64_t at = 0, sum = 0;
+    bool right = true;
+    const u64 start = armGetSystemTick();
+    while (right && Seconds(start) < seconds) {
+        if (at + step > region) {
+            at = 0;
+        }
+        // (between two reads of a game the loader reads ahead: a block, here)
+        right = asker.Read(file_size, at, step) && na_idle(&asker.net, 0) >= 0;
+        at += step, sum += step;
+    }
+    const double took = Seconds(start);
+    return asker.Done(right) && took > 0 ? static_cast<double>(sum) / 1e6 / took : 0;
+}
+} // namespace
+
+double PcMeasure(const std::string& image, const PcAhead& ahead) {
     std::uint64_t size = 0;
     if (!OpenFile(image, size) || size < kPiece) {
         return 0;
     }
-    // as a game reads it: requests of 256 KiB, 8 MiB of them from the image's start
+    // as a game reads it: 8 MiB from the image's start, 1 MiB a read
     const std::uint64_t total = std::min<std::uint64_t>(size / kPiece * kPiece, 8u << 20);
-    std::vector<unsigned char> buf(kPiece);
+    Asker asker{ahead};
+    asker.to.resize(1u << 20);
+    bool right = true;
     const u64 start = armGetSystemTick();
-    for (std::uint64_t at = 0; at < total; at += kPiece) {
-        if (!ReadPiece(at, buf.data(), kPiece)) {
-            return 0;
+    for (std::uint64_t at = 0; right && at < total; at += 1u << 20) {
+        right = asker.Read(size, at, static_cast<std::size_t>(std::min<std::uint64_t>(total - at, 1u << 20)));
+    }
+    const double seconds = Seconds(start);
+    return asker.Done(right) && seconds > 0 ? static_cast<double>(total) / 1e6 / seconds : 0;
+}
+
+bool PcCompare(const std::string& image, const std::atomic<bool>& cancel, PcAhead& best, std::string& report, std::string& why) {
+    constexpr std::size_t kLarge = 4u << 20, kSmall = 64u << 10;
+    std::uint64_t size = 0;
+    if (!OpenFile(image, size) || size < 2 * kLarge) {
+        why = "no game of the PC's can be read to measure with (" + (size ? std::string{"too small"} : g_why) + ")";
+        return false;
+    }
+    // Read once first, so that the PC has it in memory: the network is what is measured, not the PC's disk.
+    std::uint64_t region = 0;
+    {
+        Asker warm{PcAhead{4, 256, 0, false}};
+        const std::uint64_t most = std::min<std::uint64_t>(size / kLarge * kLarge, 64u << 20);
+        const u64 start = armGetSystemTick();
+        bool right = true;
+        while (right && region < most && (region < 2 * kLarge || Seconds(start) < 3)) {
+            right = warm.Read(size, region, kLarge);
+            region += kLarge;
+        }
+        if (!warm.Done(right)) {
+            why = "the connection to the PC broke";
+            return false;
         }
     }
-    const double seconds = static_cast<double>(armTicksToNs(armGetSystemTick() - start)) / 1e9;
-    return seconds > 0 ? static_cast<double>(total) / 1e6 / seconds : 0;
+    const auto line = [&](const std::string& what, double rate) {
+        char text[96];
+        std::snprintf(text, sizeof text, "%s: %.1f MB/s\n", what.c_str(), rate);
+        report += text;
+    };
+    // The better of two turns each, the turns apart, so that something else on the network for a moment doesn't decide it.
+    const auto trial = [&](const std::vector<PcAhead>& ways, std::size_t step, std::vector<double>& rates) {
+        rates.assign(ways.size(), 0);
+        for (int turn = 0; turn < 2; ++turn) {
+            for (std::size_t k = 0; k < ways.size(); ++k) {
+                const double rate = cancel ? 0 : Rate(ways[k], size, region, step, 0.7);
+                if (rate <= 0) {
+                    why = cancel ? "stopped" : "the connection to the PC broke";
+                    return false;
+                }
+                rates[k] = std::max(rates[k], rate);
+            }
+        }
+        return true;
+    };
+    // (one that asks more of the console and of the PC is taken only for a gain that is seen: 5% over the one before it)
+    const auto pick = [](const std::vector<double>& rates) {
+        std::size_t at = 0;
+        for (std::size_t k = 1; k < rates.size(); ++k) {
+            if (rates[k] > rates[at] * 1.05) {
+                at = k;
+            }
+        }
+        return at;
+    };
+    PcAhead now;
+    std::vector<double> rates;
+    std::vector<PcAhead> ways;
+    report = "Large reads, by requests at once\n";
+    for (const unsigned n : {1u, 2u, 4u, 8u}) {
+        ways.push_back({n, 256, 0, false});
+    }
+    if (!trial(ways, kLarge, rates)) {
+        return false;
+    }
+    for (std::size_t k = 0; k < ways.size(); ++k) {
+        line("  " + std::to_string(ways[k].at_once), rates[k]);
+    }
+    const double before = rates[0];
+    now = ways[pick(rates)];
+
+    ways.clear();
+    for (const unsigned mb : {0u, 1u, 2u, 4u}) {
+        ways.push_back({now.at_once, 256, mb, false});
+    }
+    if (!trial(ways, kSmall, rates)) {
+        return false;
+    }
+    report += "Small reads in a row (64 KB), by read ahead\n";
+    for (std::size_t k = 0; k < ways.size(); ++k) {
+        line(ways[k].window_mb ? "  " + std::to_string(ways[k].window_mb) + " MB" : std::string{"  off"}, rates[k]);
+    }
+    now = ways[pick(rates)];
+
+    ways = {now, now, now};
+    ways[1].piece_kb = 1024;
+    ways[2].straight = true;
+    if (!trial(ways, kLarge, rates)) {
+        return false;
+    }
+    report += "Large reads, with those\n";
+    line("  256 KB a request", rates[0]);
+    line("  1 MB a request", rates[1]);
+    line("  256 KB, straight to memory", rates[2]);
+    now.piece_kb = rates[1] > rates[0] * 1.05 ? 1024 : 256;
+    now.straight = rates[2] > rates[0] * 1.05;
+
+    if (!trial({PcAhead{}, now}, kLarge, rates)) {
+        return false;
+    }
+    report += "As it was, and with the fastest of each\n";
+    line("  as it was", std::max(before, rates[0]));
+    line("  now", rates[1]);
+    best = rates[1] > rates[0] || now.window_mb ? now : PcAhead{};
+    return true;
 }
 
 bool PcWifi(unsigned& strength) {

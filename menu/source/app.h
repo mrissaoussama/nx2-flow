@@ -413,6 +413,8 @@ private:
     // it by Wi-Fi, with pc_bars of signal)
     bool source_pc{};
     std::string pc_host, pc_found;
+    Platform::PcAhead pc_ahead; // (menu.cfg's "pc_ahead": how the game loader asks the PC, Settings > USB drive and PC)
+    bool pc_compare{};          // (the next scan measures the ways of asking, and sets the fastest)
     bool pc_wifi{};
     unsigned pc_bars{};
     int Source() const { return source_pc ? 2 : source_usb ? 1 : 0; }

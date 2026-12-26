@@ -45,6 +45,12 @@ jobs:
           gcc -O2 -I../runtime -I. -o /tmp/nsp_sparse_test nsp_sparse_test.c
           /tmp/nsp_sparse_test
 
+      - name: Test the reads asked ahead of a PC
+        working-directory: loader/tests
+        run: |
+          gcc -O2 -Wall -Wextra -o /tmp/net_ahead_test net_ahead_test.c
+          /tmp/net_ahead_test
+
   host-tests-sanitized:
     name: Host tests (address + undefined sanitizers)
     runs-on: ubuntu-latest
@@ -94,3 +100,11 @@ jobs:
         run: |
           gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I../runtime -I. -o /tmp/nsp_sparse_test nsp_sparse_test.c
           /tmp/nsp_sparse_test
+
+      - name: Test the reads asked ahead of a PC (sanitized)
+        working-directory: loader/tests
+        env:
+          UBSAN_OPTIONS: halt_on_error=1
+        run: |
+          gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -o /tmp/net_ahead_test net_ahead_test.c
+          /tmp/net_ahead_test

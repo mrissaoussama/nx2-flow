@@ -285,6 +285,16 @@ int main(int argc, char **argv) {
         if (!strncmp(argv[k], "by=", 3)) by = argv[k] + 3;
         if (!strncmp(argv[k], "pc=", 3)) pc = argv[k] + 3;
         if (!strncmp(argv[k], "home=", 5)) home = argv[k] + 5;
+        if (!strncmp(argv[k], "pc_ahead=", 9)) {
+            u32 v[4] = {1, 256, 0, 0};
+            const char *p = argv[k] + 9;
+            for (int j = 0; j < 4 && *p; j++) {
+                char *end = NULL;
+                v[j] = (u32)strtoul(p, &end, 10);
+                p = *end == ',' ? end + 1 : "";
+            }
+            nx2_remote_ahead(v[0], v[1], v[2], v[3]);
+        }
         if (!strncmp(argv[k], "usb_urb=", 8)) usb_urb = (u32)strtoul(argv[k] + 8, NULL, 0);
         if (!strncmp(argv[k], "usb_urbs=", 9)) usb_urbs = (u32)strtoul(argv[k] + 9, NULL, 0);
     }
