@@ -123,7 +123,7 @@ struct PcAhead {
     unsigned at_once{1}, piece_kb{256}, window_mb{};
     bool straight{};
 };
-/// MB/s of 8 MiB of an image read as a game reads it, asked for in the way that is chosen; 0 when it couldn't be read.
+/// MB/s of 8 MiB of an image read as a game reads it, asked for in the way that is chosen, or 0 when it couldn't be read.
 double PcMeasure(const std::string& image, const PcAhead& ahead);
 /// The ways of asking tried one after another on an image (about 20 s, `cancel` ends it): the fastest in `best`, what each gave
 /// in `report`, a line each. False, with `why`.

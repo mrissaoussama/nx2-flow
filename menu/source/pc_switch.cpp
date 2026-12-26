@@ -364,7 +364,7 @@ double Seconds(u64 since) {
     return static_cast<double>(armTicksToNs(armGetSystemTick() - since)) / 1e9;
 }
 
-/// MB/s of reads of `step` bytes in a row, for `seconds`, round and round in the image's first `region` bytes; 0: it broke.
+/// MB/s of reads of `step` bytes in a row, for `seconds`, round and round in the image's first `region` bytes, or 0 when it broke.
 double Rate(const PcAhead& a, std::uint64_t file_size, std::uint64_t region, std::size_t step, double seconds) {
     Asker asker{a};
     asker.to.resize(step);

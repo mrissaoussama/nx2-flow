@@ -220,7 +220,7 @@ argv[1]   usb:/<folder>  or  net:/<folder>              (the folder with romfs.b
           usb:/<file>    or  net:/<file>                (a .nup, .nsp or .xci; one file, or a folder of its name with the parts)
 argv[2..] home=sdmc:/nx2-flow/usb/<name>              (its folder on the card: info.txt, control.nacp, and exefs/ when the drive has none)
           pc=<address:port>                            (net: only; a private address)
-          pc_ahead=<n>,<KB>,<MB>,<0|1>                 (net: only; how the PC is asked: requests at once, KB a request, MB read
+          pc_ahead=<n>,<KB>,<MB>,<0|1>                 (net: only. How the PC is asked: requests at once, KB a request, MB read
                                                         ahead, received straight in the game's memory or not. 1,256,0,0 when absent)
           usb_urb=<bytes>  usb_urbs=<count>            (usb: only; the read form the menu measured, 4096 and 4 when absent)
 ```

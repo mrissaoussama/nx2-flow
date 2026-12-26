@@ -183,7 +183,7 @@ static inline int na_read(NetAhead *n, int file, uint64_t file_size, uint64_t at
 }
 
 // Something read ahead, while nobody asks: one block of it at the most, so that a read that comes waits for no more than that.
-// `file`: the one the PC has open. 1: there is more to do; 0: there isn't; -1: the connection is to be dropped, and na_reset called.
+// `file`: the one the PC has open. 1: there is more to do. 0: there isn't. -1: the connection is to be dropped, and na_reset called.
 static inline int na_idle(NetAhead *n, int file) {
     if (!n->wanted || !n->ring || !n->window || file != n->ring_file) return 0;
     NaRequest q[NA_MOST_AT_ONCE];

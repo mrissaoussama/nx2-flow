@@ -7772,7 +7772,7 @@ std::vector<App::Row> App::SourcesRows() {
                          "time the games are listed. A types an address instead, like 192.168.0.67 (with :port after it when "
                          "the companion says another than 28380); typing auto leaves it to itself again.",
                          false});
-        const std::string loader = " For the game loader; a game started through LayeredFS is read by kaiHEN, in its own way.";
+        const std::string loader = " For the game loader. A game started through LayeredFS is read by kaiHEN, in its own way.";
         add(kSrcPcCompare, {"Find the fastest", source_pc && usb_scanning && g_scan_compare ? "Measuring..." : AheadText(pc_ahead),
                             "Measures the four choices below one after another, in about 20 seconds, and sets the fastest. A "
                             "starts it. What each gave is kept in /nx2-flow/pc-speed.txt." + loader,
